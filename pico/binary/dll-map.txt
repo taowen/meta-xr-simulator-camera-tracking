@@ -1,0 +1,89 @@
+# DLLs on the hand-tracking path
+
+PICO Emulator 6.3.0 win64 (build 20261201). Sizes are the declared sizes in the
+ZIP; the sha256 column is only given where the file was actually extracted and
+hashed. Everything here is a subset of the 103 DLLs in the package - the Qt,
+gfxstream, Cygwin and telemetry ones are listed at the bottom for exclusion.
+
+## 1. The payload - one file
+
+| file | bytes | sha256 |
+|---|---|---|
+| `handtracking/libhand_landmarker.dll` | 10,661,888 | `e54d580a9922c9a8…` |
+
+Static MediaPipe Tasks build. Imports (in order): `onnxruntime.dll`, `dbghelp.dll`,
+`MSVCP140.dll`, `CONCRT140.dll`, `KERNEL32.dll`, `VCRUNTIME140.dll`,
+`VCRUNTIME140_1.dll`, and the `api-ms-win-crt-*` set. Exports: 30 `Mp*`,
+13 `TfLite*`, 158 glog symbols - the same surface as the 6.0 build, which did not
+import onnxruntime at all.
+
+`dbghelp.dll` is there for absl's symbolizer (stack traces in the log), not for
+model work.
+
+## 2. Inference runtime - two builds, one gets picked at load
+
+| file | bytes | ORT version | exports |
+|---|---|---|---|
+| `lib64/onnx/directml/onnxruntime.dll` | 13,804,000 | 1.18.24 | `OrtGetApiBase`, `OrtGetWinMLAdapter`, `OrtSessionOptionsAppendExecutionProvider_CPU`, `…_DML`, `…Ex_DML` |
+| `lib64/onnx/cuda/onnxruntime.dll` | 15,431,712 | 1.24.26 | `OrtGetApiBase`, `…_CPU`, `…_CUDA`, `…_Tensorrt` |
+| `lib64/onnx/cuda/onnxruntime_providers_cuda.dll` | 312,608,288 | - | (provider, loaded by the CUDA build) |
+| `lib64/onnx/cuda/onnxruntime_providers_shared.dll` | 22,080 | - | (common provider glue) |
+
+The two `onnxruntime.dll` are **different versions**, not two copies of one build:
+1.18.24 with the DML provider, 1.24.26 with CUDA/TensorRT. Only the DirectML one
+matters for hand tracking.
+
+Neither imports `DirectML.dll` in its PE import table - the DML provider resolves
+it at runtime (`DMLCreateDevice`), so DirectML ships with Windows, not with the
+package. That is why `lib64/onnx/directml/` contains exactly one file.
+
+Who chooses: `qsn.exe`, by putting `…\onnx\directml\` in the DLL search order
+before the payload is loaded. Its strings spell the fallback chain out:
+
+```
+qnn-rpc-onnx: default CUDA strategy unavailable, DML runtime active
+qnn-rpc-onnx: default DML strategy unavailable, falling back to CPU
+qnn-rpc-onnx: failed to preload handtracking DML runtime:
+\onnx\directml\onnxruntime.dll
+```
+
+`qsn.exe` does **not** import onnxruntime.dll statically - it is a `LoadLibrary`
+from a configured directory, which is why the same process can pick either build.
+
+## 3. Not in the package (system-provided)
+
+| dll | why it is on the path |
+|---|---|
+| `DirectML.dll` | resolved by ORT's DML provider; ships with Windows 10 1903+ |
+| `dbghelp.dll` | absl symbolizer |
+| `d3d12.dll`, `dxgi.dll` | under DirectML / the CUDA build's DXGI interop |
+| `nvml.dll` | GPU enumeration |
+
+`nvml.dll` is worth a note: the package ships a 1.2 MB stub at the root *and*
+`lib64/nvml.dll`, so a machine without an NVIDIA driver still loads.
+
+## 4. VC runtime - all four shipped, twice
+
+`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, `msvcp140_1.dll`,
+`msvcp140_2.dll`, `msvcp140_atomic_wait.dll`, `msvcp140_codecvt_ids.dll`,
+`concrt140.dll`, `vccorlib140.dll` - present at the package root, in `lib64/`,
+and in `hwAccelTool/`. `libhand_landmarker.dll` needs `MSVCP140`, `CONCRT140`,
+`VCRUNTIME140`, `VCRUNTIME140_1`; all four are at the root, which is where the
+DLL search starts when the payload is loaded from `handtracking/`.
+
+## 5. Host processes (not DLLs, but they own the chain)
+
+| file | bytes | role |
+|---|---|---|
+| `emulator.exe` | 2,707,456 | knows only `hw.handtracking.enable` |
+| `qsn.exe` | 22,950,400 | preloads the ORT/DML runtime, proxies inference |
+| `nimble_bridge.exe` | 10,144,256 | no hand-tracking strings at all |
+
+## 6. Deliberately excluded
+
+- `lib64/gles_angle/*` (13.2 MB `libGLESv2.dll`, `d3dcompiler_47`, `vk_swiftshader`) - guest GL translation.
+- `lib64/gfxstream*`, `lib64/qt/*`, `hwAccelTool/Qt6*` - guest rendering and the Qt UI.
+- `bin64/cyg*.dll` - the Cygwin `e2fsprogs` set used to build/edit images.
+- `lib64/VMProtectSDK64.dll`, `lib64/parfait.dll`, `lib64/applogrs.dll`,
+  `libandroid-emu-metrics.dll` - licensing and telemetry.
+- `system-images/platform-tools/AdbWin*.dll` - adb.
