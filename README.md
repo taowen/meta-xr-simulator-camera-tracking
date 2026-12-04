@@ -464,7 +464,10 @@ evidence/disassembly/       18 份按行号压缩的指令表 + dis 全文
 evidence/inventory/         PYZ 全部 1310 个模块名
 evidence/strings/           main.py / model_download.py 的字符串常量
 evidence/models.txt         两个 .task 与 Google 上游的哈希对照
+evidence/pico/              PICO Emulator 侧的证据（配置原文、模型哈希、导出表、包布局）
+tools/fetch_pico.py         用 HTTP Range 从 4.7 GB 模拟器包中只取手部追踪那几个文件
 article/bytecode-notes.md   证据附录：逐条指到行号 + 等价伪代码
+article/pico-vs-meta-hand-tracking.md   PICO Emulator 的手部追踪与本文的逐层对照
 ```
 
 `evidence/` 是快照、`claims/` 是断言，都由 `snapshot.py` 从本机副本重新生成；`build/` 已忽略。

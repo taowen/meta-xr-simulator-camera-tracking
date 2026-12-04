@@ -1,0 +1,14 @@
+# hand_landmarker.task shipped by the two simulators, compared with Google's published models
+
+# PICO Emulator 6.0.0 (win64, 20260729)
+# extract: handtracking/hand_landmarker.task, 7,819,105 bytes
+fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1  hand_landmarker.task  identical
+    bytes   : 7819105 (expected 7819105)
+    upstream: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+
+# Meta XR Simulator v207.1 -- same hash, see ../models.txt
+# fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1  hand_landmarker.task  identical
+
+# Conclusion: the two vendors ship byte-identical upstream model bundles. Any difference
+# between the two pipelines starts downstream of the 21 landmarks / 21 world landmarks,
+# not in the detector.

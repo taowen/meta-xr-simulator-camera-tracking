@@ -1,0 +1,20 @@
+# PICO Emulator 6.0.0 win64 package — relevant entries
+# archive: pico_emulator_20260729_v6.0.0_win.zip
+# source  : https://lf-devtools.picoxr.com/obj/spatial-toolbox/online/emulator/pico_emulator_20260729_v6.0.0_win.zip
+# mode    : remote (HTTP Range) read of the ZIP64 central directory, 459 entries total
+#
+# declared size  local-header offset   entry
+         30247                   0   NOTICE.csv
+           250            50941354   android-info.txt
+       2689536            39977726   emulator.exe
+          2865          4714221775   handtracking/hand_depth_runtime.conf
+       7819105          4708367879   handtracking/hand_landmarker.task
+      10629632          4704241558   handtracking/libhand_landmarker.dll
+      10629632          4714223017   handtracking/mediapipe/windows/libhand_landmarker.dll
+         26099          4700963239   lib/advancedFeatures.ini
+         30866          4700954871   lib/hardware-properties.ini
+      10143232            41518493   nimble_bridge.exe
+      28025344            29743242   qsn.exe
+           139            45500540   source.properties
+
+# total archive 4,718,411,895 bytes; system-images/system.img alone is 11,810,305,792 bytes uncompressed
