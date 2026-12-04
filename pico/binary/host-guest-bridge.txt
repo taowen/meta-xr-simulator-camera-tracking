@@ -1,0 +1,145 @@
+# 执行栈取证：arm64 的 .so 是怎么在 x86_64 Windows 上跑起来的
+
+采集对象：pico_emulator_20261201_v6.3.0_win.zip（3,132,098,621 B）
+解包路径：swan_rls_spaceos_K_pico_emulator_win64_20261130/
+本文件只记录"谁在哪里执行"，算法内容见 guest-solvepnp.txt 与 models/。
+
+## A. guest 不是 arm64，是 x86_64
+
+四个元数据文件互相印证，没有一个字提到 arm64 镜像：
+
+  system-images/system-images/source.properties
+    SystemImage.Abi=x86_64
+    AndroidVersion.ApiLevel=36
+    Pkg.Dependencies=emulator#29.1.11
+
+  system-images/system-images/package.xml
+    <abi>x86_64</abi>
+    <api-level>36</api-level>
+    <display-name>pico-emulator</display-name>
+
+  system-images/system-images/build.prop
+    ro.product.cpu.abi=x86_64
+    ro.system.product.cpu.abilist=x86_64,arm64-v8a
+    ro.system.product.cpu.abilist64=x86_64,arm64-v8a
+    ro.build.flavor=picosdk_spaceos_x86_64-user
+    ro.system.build.fingerprint=Pico/picosdk_spaceos_x86_64/pico_spaceos_emulator_x86_64:16/BQ2A...
+
+  system-images/system-images/emulator-build.info
+    JOB NAME: SmartBuild-sparrow-dev-and-mol-emulator-x86_64-v2
+
+宿主和 guest 同为 x86_64，因此不需要指令集模拟，走的是硬件虚拟化。
+qsn.exe 里能读到 whpx x2 / WHPX x8 / aehd x1 / AEHD x5 / Hyper-V x14 /
+Windows Hypervisor x5，haxm x0 —— 旧 HAXM 已不在支持列表。
+
+emulator.exe 仍是标准 AOSP 启动器（`C:/emu/external/qemu/android/emulator/main-emulator.cpp`），
+里面保留着 `%s\qemu\%s-%s\qemu-system-%s%s` 这种找引擎的模板；本包没有 qemu\ 目录，
+引擎是同一层目录下的 qsn.exe（22,950,400 B，含 snapshot/RamLoader/featurecontrol/
+gfxstream/vsock 那一整套 emulator 模块，qemu 字样命中 158 次）。
+
+## B. arm64-v8a 的库靠 guest 内的 Houdini 执行
+
+OpenMR.apk 只发一份字节：
+
+  lib/arm64-v8a/libLiteRtCompilerPlugin_Qualcomm.so   653,352
+  lib/arm64-v8a/libLiteRtDispatch_Qualcomm.so         243,608
+  lib/arm64-v8a/libLiteRtGpuAccelerator.so         12,423,912
+  lib/arm64-v8a/libLiteRtOpenClAccelerator.so       2,708,912
+  lib/arm64-v8a/libLiteRtRuntimeCApi.so            12,789,768
+  lib/arm64-v8a/libQnnHtp.so                        2,467,216
+  lib/arm64-v8a/libQnnHtpPrepare.so                69,160,384
+  lib/arm64-v8a/libQnnHtpV79Stub.so                   713,912
+  lib/arm64-v8a/libQnnSystem.so                     2,549,880
+  lib/arm64-v8a/libc++_shared.so                    1,292,904
+  lib/arm64-v8a/libopenmr-backend.so               10,592,040
+  lib/arm64-v8a/libopenmr-common.so                   134,216
+  lib/arm64-v8a/libopenxr_loader.so                 1,128,816
+
+没有 lib/x86_64/ 目录。让它在 x86_64 guest 上跑起来的是 Intel 的 ARM 翻译层：
+
+  vendor.img（明文，文件偏移 0x202EE4F 附近）
+    ro.dalvik.vm.native.bridge=libhoudini.so
+    ro.dalvik.vm.isa.arm=x86
+    vendor.rild.libpath=/vendor/lib64/libgoldfish-ril.so
+
+  vendor.img（0x2105990 附近，init rc 片段）
+    # houdini Enable native bridge for target executables
+    on early-init
+       mount binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+    on property:ro.vendor.enable.native.bridge.exec64=1
+       copy /system/etc/houdini/binfmt_misc/arm64_exe /proc/sys/fs/binfmt_misc/register
+
+  vendor.img（0x22A9EED 附近，sepolicy 源路径）
+    device/generic/goldfish/sepolicy/houdini/property_contexts
+
+  system.img（0x1E2AC9DC 附近，/system/bin 命令名表）
+    houdini64
+
+  顶层 build.prop 里同样有一条 ro.dalvik.vm.native.bridge=0 和 houdini.time=20270501，
+  但真正生效的是 vendor 的 PRODUCT_DEFAULT_PROPERTY_OVERRIDES 那一份。
+
+结论：apk 只发 arm64-v8a，Android 于是把该进程的主 ABI 判为 arm64，
+进程在 libhoudini64.so 下启动，由 houdini 内的 linker 加载 libopenmr-backend.so，
+每条 arm64 指令被翻译成 x86_64 执行。Windows 侧从未 LoadLibrary 这个文件——
+它是 ELF，宿主加载器根本不认，也不存在"把 .so 塞给 x86 进程"这一步。
+
+## C. 唯一的跨界通道：名为 qnn-rpc-onnx 的 goldfish pipe
+
+guest 侧（system.img，0x461F3000 附近同一块字符串，属于同一个 so）
+  qnn_rpc_client
+  pipe:qnn-rpc-onnx
+  /dev/goldfish_pipe
+  /dev/goldfish_address_space
+  goldfish_address_space_ping / goldfish_address_space_map
+  ioctl_unclaim_shared
+  QNN_RPC_ONNX_PROVIDERS=[] / QNN_RPC_ONNX_PRINT_PROVIDERS
+  QNN_RPC_ONNX_AUTO_LAYOUT_COMPAT name=%s dims=[1,3,%u,%u] chw_mean=%f hwc_mean=%f
+  libQnnCpu_fake
+  pipe connect failed / address space connect failed, fallback to pipe
+
+host 侧（qsn.exe，0x11255xx 附近同一块字符串）
+  C:/emu/external/qemu/android/emu/hardware/src/android/emulation/QnnRpcOnnxPipe.cpp
+  QNN_RPC_ONNX_ORT_LIB / QNN_RPC_ONNX_WIN_DLL_DIRS / QNN_RPC_ONNX_EP
+  cpu / CPUExecutionProvider / cuda / CUDAExecutionProvider / DmlExecutionProvider / directml
+  \onnx\directml\onnxruntime.dll
+  OrtGetApiBase / OrtSessionOptionsAppendExecutionProvider_DML
+  qnn-rpc-onnx: CreateSessionFromArray failed: / Run failed:
+  qnn-rpc-onnx: failed to restore cached session:
+  qnn-rpc-onnx: failed to preload handtracking DML runtime:
+  f32_hwc_rgb_to_chw / u8_nhwc_bgr_to_f32_chw 等入参布局转换档位
+  %016llx_%zu   （session 缓存键：模型哈希 + 长度）
+
+落盘文件：lib64/onnx/directml/onnxruntime.dll、lib64/onnx/cuda/onnxruntime.dll。
+
+qsn.exe 里的 hw.handtracking.enable 只是 hw 配置键表里的一个键
+（与 hw.keyboard、hw.gps、hw.accelerometer 排在同一串竖线分隔的列表里），
+表示这条通路由 AVD 配置开关控制，不是算法名字。
+
+## D. 由此确定的分工
+
+  宿主 x86_64    emulator.exe（launcher）→ qsn.exe（QEMU2 引擎 + QnnRpcOnnxPipe）
+                 QnnRpcOnnxPipe + onnxruntime.dll 跑 handtracking/*.onnx
+  guest x86_64   Android 16 用户空间 → libhoudini → OpenMR（arm64-v8a）
+                 solvePnP / 深度 / 关节组装都在这一层
+
+一句话：模型推理在宿主 GPU 上跑，图与几何在 guest 里跑。
+
+## E. 两处仍未坐实
+
+1. 模型字节从哪来。host 侧只有 CreateSessionFromArray（内存字节入参），
+   但 qsn.exe 里没有 handtracking\*.onnx、也没有 libhand_landmarker.dll 的路径字面量；
+   guest 里同样搜不到 hand_detector.onnx / hand_landmarks_detector.onnx /
+   hand_landmarker.task（handtracking 与 HandTracking 各 12 处，都是 dex 符号，不是文件名）。
+   两边都没有指向对方的字面量，说明名字是运行时拼出来的，静态看不到。
+
+2. libhand_landmarker.dll 由谁加载。包内三个 exe 里，libhand_landmarker.dll 的
+   ascii 与 utf-16 命中数都是 0。反倒是这个 DLL 自己引用 hand_detector.onnx 与
+   hand_landmarks_detector.onnx（各 1 次），而 hand_depth_runtime.conf 引用
+   hand_landmarker.task（1 次）。DLL 有 ONNX 通路、conf 指向 .task，
+   但宿主没有任何二进制按名字打开过它。
+
+## F. 对既有结论的影响
+
+无。OpenMR.apk 只发 arm64-v8a 这一份字节，guest 执行的就是被分析的那份
+（sha256 cbeaef4971554b75…，10,592,040 B）；houdini 是逐条指令翻译，不是数值近似，
+所以第 4 节读到的入参、flags 与模板实例仍然成立。

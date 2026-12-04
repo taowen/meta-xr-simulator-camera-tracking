@@ -43,7 +43,7 @@ Windows 侧到此为止：像素进，21 + 21 个关键点出。`[conf]` 里那 
 
 | 段 | 位置 | 输入 → 输出 |
 |---|---|---|
-| A. 推理 | Windows，`libhand_landmarker.dll`（由 `qsn.exe` 的 `QnnRpcOnnxPipe` 装载） | 一帧 RGB → 21 image landmarks + 21 world landmarks + handedness + presence |
+| A. 推理 | Windows，`qsn.exe` 的 `QnnRpcOnnxPipe` + `lib64/onnx/directml/onnxruntime.dll`，模型取包内 `handtracking/*.onnx` | 一帧 RGB → 21 image landmarks + 21 world landmarks + handedness + presence |
 | B. 解算 | guest（`system.img` 里的 `MRService` / `OpenMR` 组件） | 上述 42 个点 → 深度 → 26 关节位姿 |
 
 A 段有 A 级证据。B 段的**调用点**也已经找到，而且能读到实参：guest 的
@@ -52,6 +52,59 @@ A 段有 A 级证据。B 段的**调用点**也已经找到，而且能读到实
 唯一一次调用 `cv::solvePnP`，`flags = 0`、`distCoeffs = noArray()`
 （见 4.2.1）。但**这几个 Mat 里装的是哪组点、结果怎么融合**仍然只有 `[conf]`
 与 `[article]`，那部分标 `[推断]`。
+
+### 0.1 它到底在哪台机器上执行
+
+先说一件容易被绕过的事：Windows 从来不加载 `libopenmr-backend.so`，也没法加载——它是
+AArch64 的 ELF，宿主加载器不认这个格式。它也不是"在 x86 上模拟 ARM"，因为**这个模拟器的
+guest 本身就是 x86_64**：
+
+| 元数据 | 值 |
+|---|---|
+| `source.properties` | `SystemImage.Abi=x86_64`，API 36 |
+| `package.xml` | `<abi>x86_64</abi>` |
+| `build.prop` | `ro.product.cpu.abi=x86_64`、`ro.build.flavor=picosdk_spaceos_x86_64-user` |
+| `emulator-build.info` | `SmartBuild-...-emulator-x86_64-v2` |
+
+`qsn.exe` 里能读到 `WHPX` 与 `AEHD`，`haxm` 已归零，说明走硬件虚拟化，指令直接执行。
+（`emulator.exe` 仍是标准 AOSP 启动器，`C:/emu/external/qemu/android/emulator/main-emulator.cpp`；
+本包没有 `qemu\` 目录，引擎就是同级的 `qsn.exe`。）
+
+那 arm64 的库靠什么跑？guest 里装了 Intel Houdini：
+
+```
+vendor.img:  ro.dalvik.vm.native.bridge=libhoudini.so
+             ro.dalvik.vm.isa.arm=x86
+             ro.vendor.enable.native.bridge.exec64=1 → 注册 /proc/sys/fs/binfmt_misc
+             device/generic/goldfish/sepolicy/houdini/property_contexts
+build.prop:  ro.system.product.cpu.abilist=x86_64,arm64-v8a
+```
+
+`OpenMR.apk` 只发 `lib/arm64-v8a/` 一份（13 个库，没有 `lib/x86_64/`），Android 于是把该
+进程的主 ABI 判成 arm64，进程在 `libhoudini64.so` 下启动，linker 照常加载 ELF，指令逐条翻成
+x86_64。**这就是"x86 上跑 arm64 .so"的那一层，它在 guest 里，不在 Windows 里。**
+
+### 0.2 跨过 Windows 边界的只有一条管道
+
+guest 与宿主之间只剩虚拟硬件。这条链上用的是 PICO 自己加的一个 pipe：
+
+```
+guest:  libQnnHtp.so → qnn_rpc_client → pipe 名 "qnn-rpc-onnx"
+        /dev/goldfish_pipe ＋ /dev/goldfish_address_space（张量走共享内存）
+host :  qsn.exe 里的 QnnRpcOnnxPipe.cpp → onnxruntime.dll（DML / CUDA / CPU）
+        模型缓存键 %016llx_%zu（模型哈希 + 长度）
+```
+
+两边的字符串一一咬合：guest 有 `qnn_rpc_client`、`pipe:qnn-rpc-onnx`、
+`QNN_RPC_ONNX_PROVIDERS`、`QNN_RPC_ONNX_AUTO_LAYOUT_COMPAT name=%s dims=[1,3,%u,%u]`；
+宿主有 `QnnRpcOnnxPipe.cpp`、`QNN_RPC_ONNX_ORT_LIB`、`QNN_RPC_ONNX_EP`、
+`\onnx\directml\onnxruntime.dll`、`f32_hwc_rgb_to_chw`。
+
+所以分工是：**模型推理在宿主 GPU 上跑（DML），图与几何在 guest 里跑（arm64 → houdini）。**
+`solvePnP` 属于后者。完整证据见 `pico/binary/host-guest-bridge.txt`。
+
+两处仍然存疑，一并记在那里：模型字节怎么到宿主（两边都没有指向对方的路径字面量），
+以及 `libhand_landmarker.dll` 由谁 `LoadLibrary`（三个 exe 里对它的引用数都是 0）。
 
 ---
 

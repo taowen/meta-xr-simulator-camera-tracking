@@ -5,6 +5,17 @@
 **6.0 是 TFLite/XNNPACK 跑 `hand_landmarker.task`；6.3 在同一套 MediaPipe 图里换成了 ONNX Runtime + DirectML，
 模型也换成了两个 `.onnx`。**
 
+## 先确定它跑在哪
+
+`libopenmr-backend.so` 是 AArch64 的 ELF，Windows 不会也不能加载它。这个模拟器的 guest 本身是
+**x86_64**（`SystemImage.Abi=x86_64`、`ro.product.cpu.abi=x86_64`），arm64 的库靠 guest 内的
+Intel Houdini（`ro.dalvik.vm.native.bridge=libhoudini.so`）逐条翻译执行。跨出 Windows 边界的
+只有一条 goldfish pipe，名字 `qnn-rpc-onnx`，宿主侧由 `qsn.exe` 的 `QnnRpcOnnxPipe` 接住，
+用 `lib64/onnx/directml/onnxruntime.dll` 跑模型。
+
+所以分工是：**推理在宿主 GPU 上跑，图与几何（含 `solvePnP`）在 guest 里跑。**
+取证见 `binary/host-guest-bridge.txt`。
+
 ## 结论，按证据强度分三级
 
 ### A 级：二进制自己说的（可逐条 grep）
@@ -75,6 +86,7 @@ pico/
   binary/mediapipe-sources.txt          206 个 __FILE__ 路径，1 个非上游
   binary/strings-onnx.txt               ONNX / DirectML 相关字符串与错误消息
   binary/host-apps.txt                  emulator.exe / qsn.exe / nimble_bridge.exe
+  binary/host-guest-bridge.txt          执行栈：x86_64 guest + Houdini + qnn-rpc-onnx pipe
   binary/guest-solvepnp.txt             guest 侧 solvePnP 调用点取证（原 guest-epnp.txt）
   src/inference_calculator_onnx_directml.h   重建的接口（不是反编译产物）
   src/graph_options.patch                    两处 proto 改动

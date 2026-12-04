@@ -475,4 +475,7 @@ article/pico-vs-meta-hand-tracking.md   PICO Emulator 的手部追踪与本文�
 
 `evidence/` 是快照、`claims/` 是断言，都由 `snapshot.py` 从本机副本重新生成；`build/` 已忽略。
 
+算法本体（`libhand_landmarker.dll`、`libopenmr-backend.so`、`libopenmr-common.so`）不进仓库，作为 release asset 提供：
+[`pico-handtracker-binaries-v6.3.0.zip`](https://github.com/taowen/meta-xr-simulator-camera-tracking/releases/download/v6.3.0/pico-handtracker-binaries-v6.3.0.zip)，内含 `MANIFEST.txt`（sha256、大小、提取路径）与来源说明。
+
 仓库不含 Meta 的二进制和模型文件。`src/` 是反编译产物，不是原始源码——5/15 能通过语法解析，其余在推导式、`with`、`try` 嵌套处有标注的残缺。来源与授权说明见 [NOTICE.md](NOTICE.md)，那里也写明了移除请求的方式。
