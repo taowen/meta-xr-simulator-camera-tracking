@@ -1,0 +1,33 @@
+--- a/mediapipe/tasks/cc/vision/hand_detector/proto/hand_detector_graph_options.proto
++++ b/mediapipe/tasks/cc/vision/hand_detector/proto/hand_detector_graph_options.proto
+@@
+ message HandDetectorGraphOptions {
+   BaseOptions base_options = 1;
+   HandDetectorGraphOptions_DetectorOptions detector_options = 2;
++
++  // PICO addition. Field number not recovered.
++  //
++  // Evidence:
++  //   [str] "mediapipe.tasks.vision.hand_detector.proto."
++  //         "HandDetectorGraphOptions" "onnx_model_path"
++  //     -- protobuf concatenates the descriptor full name with the field name
++  //        when it registers an extension/field, so the field exists and is a
++  //        string.
++  //   [str] "ONNX DirectML hand detector requires an onnx_model_path."
++  //     -- the graph validates it before building the inference node.
++  string onnx_model_path = <unrecovered>;
+ }
+--- a/mediapipe/tasks/cc/vision/hand_landmarker/proto/hand_landmarks_detector_graph_options.proto
++++ b/mediapipe/tasks/cc/vision/hand_landmarker/proto/hand_landmarks_detector_graph_options.proto
+@@
+ message HandLandmarksDetectorGraphOptions {
+   BaseOptions base_options = 1;
+   HandLandmarksDetectorGraphOptions_LandmarksDetectorOptions
+       landmarks_detector_options = 2;
++
++  // PICO addition. Field number not recovered.
++  //   [str] "mediapipe.tasks.vision.hand_landmarker.proto."
++  //         "HandLandmarksDetectorGraphOptions" "onnx_model_path"
++  //   [str] "ONNX DirectML hand landmarks detector requires an onnx_model_path."
++  string onnx_model_path = <unrecovered>;
+ }

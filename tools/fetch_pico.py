@@ -16,9 +16,12 @@ folder of three files, so the useful access pattern is:
 Total transfer for the hand-tracking payload is ~4 MB instead of 4.7 GB.
 
 Usage:
-    python tools/fetch_pico.py --list
+    python tools/fetch_pico.py --list                 # 6.3 by default
+    python tools/fetch_pico.py --version 6.0 --list
     python tools/fetch_pico.py --out .pico-raw \\
         handtracking/hand_depth_runtime.conf \\
+        handtracking/hand_detector.onnx \\
+        handtracking/hand_landmarks_detector.onnx \\
         handtracking/hand_landmarker.task \\
         handtracking/libhand_landmarker.dll
 
@@ -39,6 +42,17 @@ URL = (
     "pico_emulator_20260729_v6.0.0_win.zip"
 )
 PREFIX = "swan_rls_spaceos_K_pico_emulator_win64_20260729_ide/"
+
+# 6.3 moved the hand-tracking inference from TFLite to ONNX Runtime / DirectML
+# and added two .onnx models; everything else in handtracking/ is unchanged.
+PACKAGES = {
+    "6.3": (
+        "https://lf-devtools.picoxr.com/obj/spatial-toolbox/online/emulator/"
+        "pico_emulator_20261201_v6.3.0_win.zip",
+        "swan_rls_spaceos_K_pico_emulator_win64_20261130/",
+    ),
+    "6.0": (URL, PREFIX),
+}
 TAIL = 1 << 16
 
 
@@ -57,12 +71,18 @@ def fetch(byte_range: str, tries: int = 5) -> bytes:
 def central_directory() -> tuple[bytes, int]:
     tail = fetch(f"-{TAIL}")
     locator = tail.rfind(b"PK\x06\x07")
-    if locator < 0:
-        raise SystemExit("not a ZIP64 archive: no end-of-central-directory locator")
-    z64 = struct.unpack("<Q", tail[locator + 8 : locator + 16])[0]
-    head = fetch(f"{z64}-{z64 + 55}")
-    fields = struct.unpack("<IQHHIIQQQQ", head[:56])
-    _, _, _, _, _, _, _, total, cd_size, cd_off = fields
+    if locator >= 0:
+        z64 = struct.unpack("<Q", tail[locator + 8 : locator + 16])[0]
+        head = fetch(f"{z64}-{z64 + 55}")
+        fields = struct.unpack("<IQHHIIQQQQ", head[:56])
+        _, _, _, _, _, _, _, total, cd_size, cd_off = fields
+    else:
+        # 6.3 is under 4 GB and uses the classic end-of-central-directory record
+        eocd = tail.rfind(b"PK\x05\x06")
+        if eocd < 0:
+            raise SystemExit("no end-of-central-directory record found")
+        _, _, _, _, total, cd_size, cd_off, _ = struct.unpack(
+            "<IHHHHIIH", tail[eocd : eocd + 22])
     cd = fetch(f"{cd_off}-{cd_off + cd_size - 1}")
     return cd, total
 
@@ -111,12 +131,16 @@ def extract(name: str, csize: int, method: int, lho: int) -> bytes:
 
 
 def main() -> int:
+    global URL, PREFIX
     ap = argparse.ArgumentParser()
     ap.add_argument("names", nargs="*", help="entry names, with or without the package prefix")
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--out", default=".pico-raw")
+    ap.add_argument("--version", default="6.3", choices=sorted(PACKAGES),
+                    help="which emulator package to read (default 6.3)")
     args = ap.parse_args()
 
+    URL, PREFIX = PACKAGES[args.version]
     cd, total = central_directory()
     table = list(entries(cd))
     if args.list:

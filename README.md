@@ -465,7 +465,10 @@ evidence/inventory/         PYZ 全部 1310 个模块名
 evidence/strings/           main.py / model_download.py 的字符串常量
 evidence/models.txt         两个 .task 与 Google 上游的哈希对照
 evidence/pico/              PICO Emulator 侧的证据（配置原文、模型哈希、导出表、包布局）
-tools/fetch_pico.py         用 HTTP Range 从 4.7 GB 模拟器包中只取手部追踪那几个文件
+pico/                       PICO 6.3 的完整取证：ONNX 模型结构、206 个 MediaPipe 源路径、重建的接口头文件
+tools/fetch_pico.py         用 HTTP Range 从模拟器包中只取手部追踪那几个文件（支持 6.3 / 6.0）
+tools/pico_dump.py          把二进制里的证据导出成 pico/ 下的纯文本
+tools/pico_onnxinfo.py      无依赖的 ONNX ModelProto 解析器（输入输出形状）
 article/bytecode-notes.md   证据附录：逐条指到行号 + 等价伪代码
 article/pico-vs-meta-hand-tracking.md   PICO Emulator 的手部追踪与本文的逐层对照
 ```

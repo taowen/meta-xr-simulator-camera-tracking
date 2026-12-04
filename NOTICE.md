@@ -27,9 +27,20 @@
 
 这些节选**不能**用来重建可用实现：`dis` 输出已被线性化，缺少源码结构，也没有任何模块能从中拼装出来。
 
+## `pico/` 里有什么
+
+PICO Emulator 一侧**没有可反编译的字节码**：`libhand_landmarker.dll` 是静态链接的 MSVC 原生库。因此 `pico/` 里是三类东西：
+
+1. **二进制自述的事实**——PE 导入导出表、`__FILE__` 路径清单、日志与断言字符串。这是"这个 DLL 由哪些源文件编译而成、它自己承认什么前提条件"的直接记录，属事实性元数据。
+2. **模型结构**——两个 ONNX 文件的输入输出形状与算子分布，由仓库自带的解析器从文件头读出，不涉及权重内容。
+3. **重建的接口**（`pico/src/`）——类型名取自导出符号，前置条件取自字符串，**函数体是重建的而非反编译的**，文件头逐条标注了出处。它不是 PICO 的源码，也不能编译出行为等价的实现。
+
+仓库不含 PICO 分发的任何二进制或模型文件；`tools/fetch_pico.py` 只从公开 CDN 按需读取，落在 `.pico-raw/`（已 gitignore）。
+
 ## 归属
 
 - `webcam_tracking_server.exe`、`SIMULATOR.dll`、`.task` 模型及其中的代码与文本，版权归 **Meta Platforms, Inc.** 所有。
+- PICO Emulator 分发的 `libhand_landmarker.dll`、`hand_detector.onnx`、`hand_landmarks_detector.onnx`、`hand_depth_runtime.conf` 版权归 **PICO（字节跳动）** 所有；本仓库只记录哈希与结构，不分发文件。
 - MediaPipe 模型来自 Google，见 [MediaPipe Models](https://developers.google.com/mediapipe/solutions) 的许可条款；本仓库只比对哈希，不分发文件。
 - `tools/` 下的脚本是本仓库作者的原创代码，按 [MIT](LICENSE) 授权。
 - 解包使用的 [pyinstxtractor](https://github.com/extremecoders-re/pyinstxtractor) 不在本仓库内，运行时按固定 commit 下载，遵循其自身许可。

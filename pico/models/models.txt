@@ -1,0 +1,19 @@
+# handtracking/ payload - PICO Emulator 6.3.0 win64, build 20261201
+
+file                                  bytes  sha256
+hand_depth_runtime.conf                2865  41949aa5c4d4c3145bfea6d16fe5f6b70d5c0ace801e2ec86ef4bd1797a1e233
+hand_detector.onnx                  4589398  6dc867e218660a376a67cc7394ab33d66b508db9d5a57f287a8788206e5425da
+hand_landmarker.task                7819105  fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1
+hand_landmarks_detector.onnx       10903231  b740303202646461a829d7a5d2d4792f2376ffa28f2da35b0b8c192a04984d28
+libhand_landmarker.dll             10661888  e54d580a9922c9a881e931fbf182310fab22167a1a9cff792a2ed62232c35764
+
+# hand_landmarker.task is byte-identical to the model Meta XR Simulator
+# ships and to Google's hand_landmarker.task from
+# mediapipe/modules/hand_landmark:
+#   fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1
+
+# The two .onnx files are tf2onnx conversions of the same two TFLite
+# models MediaPipe's palm detector + landmark pipeline uses:
+#   hand_detector.onnx            192x192 in, 2016 anchors x18 + x1  = palm_detection_full
+#   hand_landmarks_detector.onnx  224x224 in, 63 + 1 + 1 + 63       = hand_landmark_full
+

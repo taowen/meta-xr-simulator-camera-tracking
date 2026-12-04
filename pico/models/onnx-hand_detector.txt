@@ -1,0 +1,15 @@
+# handtracking/hand_detector.onnx
+# 4589398 bytes  sha256 6dc867e218660a376a67cc7394ab33d66b508db9d5a57f287a8788206e5425da
+
+producer   : tf2onnx  version='1.17.0 None'
+ir_version : 8
+opset      : ai.onnx@17, ai.onnx.ml@2
+graph      : tf2onnx   (144 nodes, 140 initializers)
+
+inputs
+   input_1                      float32  [1, 192, 192, 3]
+outputs
+   Identity                     float32  [1, 2016, 18]
+   Identity_1                   float32  [1, 2016, 1]
+
+operators  : Conv x63, PRelu x31, Add x30, Transpose x5, MaxPool x4, Reshape x4, Pad x3, Resize x2, Concat x2

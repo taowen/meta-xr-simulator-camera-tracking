@@ -1,0 +1,17 @@
+# handtracking/hand_landmarks_detector.onnx
+# 10903231 bytes  sha256 b740303202646461a829d7a5d2d4792f2376ffa28f2da35b0b8c192a04984d28
+
+producer   : tf2onnx  version='1.17.0 None'
+ir_version : 8
+opset      : ai.onnx@17, ai.onnx.ml@2
+graph      : tf2onnx   (97 nodes, 105 initializers)
+
+inputs
+   input_1                      float32  [1, 224, 224, 3]
+outputs
+   Identity                     float32  [1, 63]
+   Identity_1                   float32  [1, 1]
+   Identity_2                   float32  [1, 1]
+   Identity_3                   float32  [1, 63]
+
+operators  : Conv x47, Clip x32, Add x9, Gemm x4, Sigmoid x2, Transpose x1, GlobalAveragePool x1, Squeeze x1

@@ -1,0 +1,44 @@
+# Host executables - hand-tracking related strings
+
+# The launcher only knows the feature flag; qsn.exe (the QNN/proxy
+# shim) is what preloads the DirectML runtime for hand tracking.
+
+## emulator.exe  (sha256 f8f5e2f006792bccfd80e8694ab6cfb0)
+   hw.handtracking.enable
+   onnxruntH
+   onnxruntime.dll
+
+## qsn.exe  (sha256 5cfb7337c947bb0904ffdcebdce83286)
+   //\onnxruntime.dll\onnx\directml\o
+   E`onnx
+   \onnx\directml\onnxruntime.dll
+   hw.handtracking.enable
+   onnxruntH
+   onnxruntime.dll
+   qnn-rpc-onnx
+   qnn-rpc-onnx: CUDA EP requested but unavailable: 
+   qnn-rpc-onnx: CUDA EP unavailable, DML fallback active: 
+   qnn-rpc-onnx: CreateCpuMemoryInfo failed: 
+   qnn-rpc-onnx: CreateEnv failed: 
+   qnn-rpc-onnx: CreateSessionFromArray failed: 
+   qnn-rpc-onnx: CreateSessionOptions failed: 
+   qnn-rpc-onnx: CreateTensorWithDataAsOrtValue(candidate=
+   qnn-rpc-onnx: DML EP requested but unavailable: 
+   qnn-rpc-onnx: ORT load failed: 
+   qnn-rpc-onnx: Run failed: 
+   qnn-rpc-onnx: binaryInfo CreateSessionFromArray failed: 
+   qnn-rpc-onnx: configured ORT EP '
+   qnn-rpc-onnx: default CUDA strategy unavailable, DML runtime active
+   qnn-rpc-onnx: default CUDA strategy unavailable, DML runtime active: 
+   qnn-rpc-onnx: default CUDA strategy unavailable, falling back to CPU
+   qnn-rpc-onnx: default CUDA strategy unavailable, falling back to CPU: 
+   qnn-rpc-onnx: default DML strategy unavailable, falling back to CPU
+   qnn-rpc-onnx: default DML strategy unavailable, falling back to CPU: 
+   qnn-rpc-onnx: failed to preload handtracking DML runtime: 
+   qnn-rpc-onnx: failed to restore cached session: 
+   qnn-rpc-onnx: unsupported qnn dtype 0x
+   qnn_rpc_onnx
+
+## nimble_bridge.exe  (sha256 da17df8f60ecff1d5891c3f1c0fbb16a)
+   (none)
+

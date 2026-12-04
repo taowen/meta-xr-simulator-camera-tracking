@@ -78,6 +78,8 @@ landmarks 和 21 个 world landmarks 的数值，两家拿到的完全一样**�
 
 所以后面所有的差异，都不是"谁的模型好"，而是"拿到同样的 21 + 21 个点之后怎么处理"。
 
+（6.3 起 PICO 还多带了两个 ONNX 版本的同源模型，见 3.1 节；那个 `.task` 仍然在包里，两份并存。）
+
 ---
 
 ## 3. 推理栈：Python 边车 vs 静态链接的 C++
@@ -95,6 +97,41 @@ glog（158），**没有一个是 PICO 自己的**。COFF 时间戳 2026-04-20�
 
 `[conf]`：`[mediapipe] num_hands = 1`，三个置信度阈值都是 0.5。博客里说"要给双手留出可见空间"，
 但随包发的配置是单手——这大概是 6.0 那版的历史遗留，或者运行时另有覆盖，我没有证据，先记一笔。
+
+### 3.1 补记：6.3 把 TFLite 换成了 ONNX Runtime + DirectML
+
+上面那张表是 6.0.0 的。后来拿到 6.3.0（包内构建日期 2026-12-02），`handtracking/` 从 3 个文件变成 5 个，
+多出两个模型，而 DLL 的导入表里多了一行 `onnxruntime.dll`。导出表一个符号都没少：还是 30 个 `Mp*`、
+13 个 `TfLite*`、158 个 glog。**接口没动，后端换了。**
+
+`[字节]`：
+
+- DLL 里 206 个 MediaPipe 源文件路径，除 `mediapipe/calculators/tensor/inference_calculator_onnx_directml.cc`
+  之外全部与上游 `google-ai-edge/mediapipe` 逐字对应；
+- 新增节点类 `InferenceCalculatorOnnxDirectml` / `…Impl`，注册名 `OnnxDirectml`，委托名 `mediapipe_onnx_directml`；
+- 给 `HandDetectorGraphOptions` 和 `HandLandmarksDetectorGraphOptions` 各加了一个 `onnx_model_path` 字段；
+- 报错原文：`ONNX DirectML hand landmarks detector requires an onnx_model_path.`、
+  `Failed to create ONNX Runtime DirectML session: `、`ONNX input tensor dimensions must be concrete.`。
+
+`[结构]` 两个新模型的输入输出，正是 MediaPipe 那条两阶段流水线：
+
+| 模型 | 输入 | 输出 | 对应上游 |
+|---|---|---|---|
+| `hand_detector.onnx` | `1×192×192×3` | `1×2016×18` + `1×2016×1` | `palm_detection_full`（2016 anchors） |
+| `hand_landmarks_detector.onnx` | `1×224×224×3` | `63` + `1` + `1` + `63` | `hand_landmark_full`（屏幕点、手性、存在、世界点） |
+
+两个都是 `tf2onnx 1.17.0` 转的，opset 17。而那个 7.8 MB 的 `.task` **还在包里**——
+说明 `onnx_model_path` 是"另开一条路"，不给就退回 TFLite，这也解释了 `Mp*` 导出为什么没被删。
+
+同时 `hand_depth_runtime.conf` 在 6.0 与 6.3 之间**逐字节相同**（`sha256 41949aa5…`）。
+换的只是关键点怎么算出来，深度那套 `abs_fix` / `edge_trend` 参数没动——反过来印证第 4 节的读法：
+深度策略是独立于模型后端的一层。
+
+宿主侧 `qsn.exe` 里还能读到 `onnx-rpc` 式的痕迹：`qnn-rpc-onnx: default CUDA strategy unavailable,
+DML runtime active`、`qnn-rpc-onnx: failed to preload handtracking DML runtime`。
+所以这条 DML 路径由代理进程预加载，`emulator.exe` 自己只认识 `hw.handtracking.enable` 这个开关。
+
+证据全部落在仓库 `pico/` 目录，含重建的接口头文件与两处 proto 改动。
 
 ---
 
@@ -313,7 +350,8 @@ multiplier = 1.1   dead_zone = 0.002   curve = 1.5
 
 所以包里那个 DLL 只是个**推理后端**：读写图片、跑 HandLandmarker、返回 21 + 21 个点。
 把 21 点变成 26 关节、把像素变成米、做门控和纠偏的那一层，在别处——最大嫌疑是
-`system-images/system.img`（11.8 GB，占整包 90% 以上，我没有取）。
+`system-images/system.img`（6.0 版 11.8 GB，6.3 版 7.0 GB 的 GPT 里套着 6.5 GB `super.img`，
+两次都没拆）。
 
 `[conf]` 里有一条线索支持这个判断：`[debug] log_hand_frame_wire`。既然是 "wire"，
 说明算完的帧要**发**给另一个进程（或另一个域），而不是在本地直接用。
@@ -330,22 +368,32 @@ multiplier = 1.1   dead_zone = 0.002   curve = 1.5
 取三个条目，全程 4 MB：
 
 ```bash
-python tools/fetch_pico.py --list
+python tools/fetch_pico.py --list                       # 6.3，默认
+python tools/fetch_pico.py --version 6.0 --list
 python tools/fetch_pico.py handtracking/hand_depth_runtime.conf \
+                          handtracking/hand_detector.onnx \
+                          handtracking/hand_landmarks_detector.onnx \
                           handtracking/hand_landmarker.task \
                           handtracking/libhand_landmarker.dll
+python tools/pico_dump.py --root .pico-raw             # 重新生成 pico/ 下的文本证据
 ```
 
-脚本处理了三件容易踩的事：ZIP64 扩展字段（偏移超过 4 GB 时固定头里的 0xFFFFFFFF 要替换）、
-deflate 的 `-15` 窗口、以及 CDN 偶发的短读重试。
+脚本处理了四件容易踩的事：ZIP64 与经典 EOCD 两种中央目录（6.3 的包不到 4 GB，没有 ZIP64 记录）、
+扩展字段里被 0xFFFFFFFF 顶掉的偏移、deflate 的 `-15` 窗口、以及 CDN 偶发的短读重试。
 
 证据文件：
 
 ```
-evidence/pico/hand_depth_runtime.conf   PICO 发的运行时配置，原文
-evidence/pico/models.txt                模型哈希对照（与 Meta 逐字节相同）
-evidence/pico/exports.txt               libhand_landmarker.dll 的导出表分组
-evidence/pico/package-layout.txt        包内条目、声明大小、local header 偏移
+pico/conf/hand_depth_runtime.conf    PICO 发的运行时配置，原文
+pico/models/models.txt               五个文件的哈希，与 Meta / 上游对照
+pico/models/onnx-*.txt               两个 ONNX 模型的输入输出与算子分布
+pico/binary/exports.txt              libhand_landmarker.dll 导出表分组
+pico/binary/imports.txt              导入表（onnxruntime.dll 在这里）
+pico/binary/mediapipe-sources.txt    206 个源文件路径，只有 1 个非上游
+pico/binary/strings-onnx.txt         ONNX / DirectML 相关字符串与报错原文
+pico/binary/host-apps.txt            emulator.exe / qsn.exe / nimble_bridge.exe
+pico/src/                            重建的接口头文件、两处 proto 改动
+evidence/pico/*                      6.0 版的早期取证（保留）
 ```
 
 ---

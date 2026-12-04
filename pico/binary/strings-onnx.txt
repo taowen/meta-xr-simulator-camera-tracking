@@ -1,0 +1,35 @@
+# Strings in libhand_landmarker.dll that mention ONNX / DirectML
+
+# Error messages are the cheapest spec: they name the preconditions the
+# calculator enforces at runtime.
+
+   .?AUInferenceCalculatorOnnxDirectml@api2@mediapipe@@
+   .?AV?$CalculatorBaseFactoryFor@VInferenceCalculatorOnnxDirectmlImpl@api2@mediapipe@@X@internal@mediapipe@@
+   .?AV?$InferenceCalculatorNodeImpl@UInferenceCalculatorOnnxDirectml@api2@mediapipe@@VInferenceCalculatorOnnxDirectmlImpl@23@@api2@mediapipe@@
+   .?AV?$NodeImpl@UInferenceCalculatorOnnxDirectml@api2@mediapipe@@VInferenceCalculatorOnnxDirectmlImpl@23@@api2@mediapipe@@
+   .?AV?$NodeRegistrator@VInferenceCalculatorOnnxDirectmlImpl@api2@mediapipe@@@internal@api2@mediapipe@@
+   .?AV?$RegisteredNode@VInferenceCalculatorOnnxDirectmlImpl@api2@mediapipe@@@api2@mediapipe@@
+   .?AVInferenceCalculatorOnnxDirectmlImpl@api2@mediapipe@@
+   .onnx
+   Failed to create ONNX Runtime DirectML session: 
+   InferenceCalculatorOnnxDirectml
+   InferenceCalculatorOnnxDirectml does not accept TFLite model side packets.
+   InferenceCalculatorOnnxDirectml only supports float32 outputs.
+   InferenceCalculatorOnnxDirectml only supports float32 tensors.
+   InferenceCalculatorOnnxDirectml requires an ONNX model path.
+   ONNX DirectML hand detector requires an onnx_model_path.
+   ONNX DirectML hand landmarks detector requires an onnx_model_path.
+   ONNX Runtime DirectML inference failed: 
+   ONNX input tensor dimensions must be concrete.
+   ONNX output tensor dimension is too large.
+   ONNX output tensor dimensions must be concrete.
+   OnnxDirectml
+   hand_detector.onnx
+   hand_landmarks_detector.onnx
+   mediapipe.tasks.vision.hand_detector.proto.HandDetectorGraphOptionsonnx_model_path
+   mediapipe.tasks.vision.hand_landmarker.proto.HandLandmarksDetectorGraphOptionsonnx_model_path
+   mediapipe/calculators/tensor/inference_calculator_onnx_directml.cc
+   mediapipe_onnx_directml
+   onnx_model_path
+   onnxruntime.dll
+   type_and_shape.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
