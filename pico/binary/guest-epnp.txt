@@ -1,0 +1,111 @@
+#  EPnP 在哪里：Windows 侧没有，guest 侧有
+
+扫描对象
+  A) PICO Emulator 6.3.0 win64 包解出的 56 个二进制
+     （103 个 DLL 中已解出 48 个 + 3 个 exe + handtracking/ 下 5 个）
+  B) system-images/system.img，6,982,467,584 字节，raw（非 sparse）
+
+方法
+  A) 直接字节子串匹配
+  B) mmap + find，按偏移回溯 ELF 头、解析 program/section header
+
+## A. Windows 包：命中的是 0
+
+  关键字          命中
+  epnp            0
+  EPnP            0
+  solvePnP        0
+  SOLVEPNP        0
+  calib3d         0（唯一一处是 OpenCV 的 build info 文本，见下）
+
+唯一相关的发现：`handtracking/libhand_landmarker.dll` 静态链接了 OpenCV 3.4.11
+的 world 构建。`getBuildInformation` 原文（偏移 8,748,433）：
+
+  General configuration for OpenCV 3.4.11 =====================================
+    Version control:               4c6a53b6d2-dirty
+    ...
+  OpenCV modules:
+    To be built:                 calib3d core features2d flann highgui imgcodecs
+                                 imgproc ml objdetect photo shape stitching
+                                 superres video videoio videostab world
+
+但它是静态库按需链接，实际进到 DLL 里的只有 core 与 imgproc。证据是 OpenCV 的
+`__FILE__` 路径只出现了这两个模块：
+
+  core     27 个源文件   alloc.cpp arithm.cpp array.cpp channels.cpp ...
+  imgproc   5 个源文件   color.cpp color_lab.cpp demosaicing.cpp imgwarp.cpp
+
+calib3d 的 `solvepnp.cpp`、`epnp.cpp` 一个都没有，所以 `cv::solvePnP` 的代码
+不在这个 DLL 里。
+
+## B. system.img：三处直接证据
+
+### B1. libopenmr-backend.so（EPnP 的实际调用点）
+
+ELf 起始偏移            0x132D84000   AArch64, e_type = ET_DYN(3), e_machine = 0xB7
+紧邻的 zip 条目名        0x132D83A94   "lib/arm64-v8a/libopenmr-backend.so"
+
+字符串：
+
+  0x132DEAF86  _ZN2cv8solvePnPERKNS_11_InputArrayES2_S2_S2_RKNS_12_OutputArrayES5_bi
+               （arm64 修饰名：cv::solvePnP(InputArray,InputArray,InputArray,
+                 InputArray,OutputArray,OutputArray,bool,int)）
+
+  0x132DEAF..  _ZTVNSt6__ndk120__shared_ptr_emplaceIN6OpenMR12DataPipeline
+                 22Operator_OpenCVWrapperILNS2_13EOperatorTypeE27ELi1ELi1EEEE
+               （OpenMR 数据管线的 OpenCV 算子实例，模板参数 EOperatorType=27）
+
+同区域还能读到这些算子名，说明这是一张 OpenMR 数据流图，而不是单个函数：
+
+  Operator_UV2Cam        Operator_Cam2World     Operator_Depth
+  Operator_ColorCvt      Operator_NMS           Operator_OpenCVWrapper<..13..>
+  Operator_OpenCVWrapper<..14..>  <..15..>  <..16..>  <..27..>  <..28..>
+  Operator_OpenCVWrapper<..29..>  <..34..>  <..35..>
+
+结论：EPnP 没有独立符号，它是 `cv::solvePnP` 的一个 flag 分支
+（`SOLVEPNP_EPNP`），由 `Operator_OpenCVWrapper` 按 `EOperatorType` 调用。
+
+### B2. 底层 OpenCV 是 ByteDance mobilecv2 fork
+
+  0x13FC024F  /Users/bytedance/mobilecv/Android/ndk/jni/../../../mobilecv2/
+              modules/calib3d/src/solvepnp.cpp
+
+  0x13FC0297  The flags argument only support SOLVEPNP_ITERATIVE
+  0x13FC040A  The flags argument must be one of SOLVEPNP_ITERATIVE and SOLVEPNP_EPNP
+  0x13FC....  solvePnPRansac
+
+### B3. libeffect.so（另一份副本，与手部无关）
+
+ELF 起始偏移            0x136B8000
+SONAME                  libeffect.so
+NEEDED                  libsscronet.so liblog.so libz.so libGLESv2.so libEGL.so
+                        libquick.so libnapi.so libAGFX.so libbytenn.so ...
+动态符号                2,834 个，其中不导出 solvePnP（静态链入，符号隐藏）
+
+字节跳动特效 SDK 也带了一份 mobilecv2 calib3d。它的 EPnP 是给滤镜/贴纸用的，
+不要把它当成手部追踪的实现。
+
+## 复现
+
+  python - <<'EOF'
+  import mmap
+  p = r'...\system-images\system-images\system.img'
+  pats = [b'epnp', b'solvePnP', b'SOLVEPNP_EPNP', b'libopenmr-backend.so']
+  with open(p, 'rb') as f:
+      mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+      for k in pats:
+          offs, i = [], mm.find(k)
+          while i != -1 and len(offs) < 8:
+              offs.append(i); i = mm.find(k, i + 1)
+          print(k, [hex(o) for o in offs])
+  EOF
+
+要定位到文件而不是偏移，还需要解 ext4/APK 结构；本文的偏移足以在
+十六进制视图里直接跳到现场核对。
+
+## 边界
+
+- 这里证明的是"调用点存在、实现是 cv::solvePnP(SOLVEPNP_EPNP)"；
+- 没有证明 PICO 用哪一组点做 object points、`EOperatorType=27` 是否就是
+  solvePnP、以及融合权重；
+- 这些仍要靠 `MRService` 的反汇编，属于下一步。
