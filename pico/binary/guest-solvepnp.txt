@@ -1,0 +1,212 @@
+#  solvePnP 落在哪：Windows 侧没有，guest 侧是 OperatorSolvePnP(13)
+
+本文件记录手部深度那条"几何路"的调用点取证。此前这一节叫 `guest-epnp.txt`，
+结论是 EPnP；反编译后被代码否掉，文件名与内容一并更正。原推断错在哪见 D 节。
+
+扫描对象
+
+  A) PICO Emulator 6.3.0 win64 包解出的 56 个二进制
+     （103 个 DLL 中已解出 48 个 + 3 个 exe + handtracking/ 下 5 个）
+  B) system-images/system.img，6,982,467,584 字节，raw（非 sparse）
+
+方法
+
+  A) 直接字节子串匹配
+  B) 解析 GPT → super（LP 元数据）→ ext4 逻辑分区 → APK → 用 zipfile 取条目
+     （早期曾用裸偏移切片，路子不对，见 B 节的坑）
+
+## A. Windows 包：命中的是 0
+
+  关键字          命中
+  epnp            0
+  EPnP            0
+  solvePnP        0
+  SOLVEPNP        0
+  calib3d         0（唯一一处是 OpenCV 的 build info 文本，见下）
+
+唯一相关的发现：`handtracking/libhand_landmarker.dll` 静态链接了 OpenCV 3.4.11
+的 world 构建。`getBuildInformation` 原文（偏移 8,748,433）：
+
+  General configuration for OpenCV 3.4.11 =====================================
+    Version control:               4c6a53b6d2-dirty
+    ...
+  OpenCV modules:
+    To be built:                 calib3d core features2d flann highgui imgcodecs
+                                 imgproc ml objdetect photo shape stitching
+                                 superres video videoio videostab world
+
+但它是静态库按需链接，实际进到 DLL 里的只有 core 与 imgproc。证据是 OpenCV 的
+`__FILE__` 路径只出现了这两个模块：
+
+  core     27 个源文件   alloc.cpp arithm.cpp array.cpp channels.cpp ...
+  imgproc   5 个源文件   color.cpp color_lab.cpp demosaicing.cpp imgwarp.cpp
+
+calib3d 的 `solvepnp.cpp`、`epnp.cpp` 一个都没有，所以 `cv::solvePnP` 的代码
+不在这个 DLL 里。
+
+## B. guest：先要拿到"真的那一份"
+
+定位链：
+
+  system.img
+    └ GPT                      第一个分区 0x200000 起是 super
+        └ super                 LP 元数据（非 sparse），几何在 super+0x1000
+            └ ext4 分区 product
+                └ /priv-app/OpenMR/OpenMR.apk
+                    └ lib/arm64-v8a/libopenmr-backend.so
+
+  文件名           libopenmr-backend.so
+  大小             10,592,040 字节
+  sha256           cbeaef4971554b759b777045c66a5f274f63e10781d8012bbd92a823ae2d8962
+  文件头           ELF64, LSB, ET_DYN(3), EM_AARCH64(0xB7), e_entry = 0
+  节区             27 个，.text 约 6.7 MB
+  动态符号         9,187 个
+
+### 坑：裸偏移切片出来的是一份坏文件
+
+system.img 偏移 `0x132D84000` 处确实是这个 ELF 的头，紧邻的 zip 本地文件头
+（`0x132D83A68`）也写着 `lib/arm64-v8a/libopenmr-backend.so`。但 APK 在 ext4 上
+不连续，从该偏移直接往后切 `usize` 字节，得到的字节流 CRC32 对不上：
+
+  zip 头写的 crc32     0x103dc352
+  切出来算的 crc32     0xf9b0450b
+
+后果是节表解析出来全是 0（`e_shoff = 0xA19868` 处 27×64 字节全零），
+`.dynamic` 解析成乱码，看起来像"这个 .so 被 strip 过"——其实是数据本身错位。
+必须走文件系统取条目。
+
+## C. 调用点：case 13 → lambda → 0x4458B8
+
+### C1. 算子编号是从 getType() 读出来的
+
+  typeinfo  Operator_OpenCVWrapper<(EOperatorType)13, 3, 2>   @ 0x9db338
+  vtable                                                       @ 0x9db298
+
+vtable 布局规整，第 3/5/7 槽是三条只有两条指令的函数：
+
+  [2] 0x446194   mov w0, #3   ; ret      getNumInputs()  → 3
+  [4] 0x44632c   mov w0, #2   ; ret      getNumOutputs() → 2
+  [6] 0x44647c   mov w0, #0xd ; ret      getType()       → 13
+
+同一套槽位在别的实例上是：
+
+  <27, 1, 1>  vtable 0x9dc038   →  1 / 1 / 0x1b(27)
+  <34, 1, 3>  vtable 0x9dc5b8   →  1 / 3 / 0x22(34)
+
+所以"13 号是 3 进 2 出的算子"不是从模板参数推的，是函数返回值读的。
+
+### C2. computeInternal 只调存储的可调用对象
+
+  0x44619c  Operator_OpenCVWrapper<13,3,2>::computeInternal   (0x190 字节)
+            整段只有一个 bl：0x9c9b80（std::function::operator() 的 PLT 桩）
+
+算法本体不在这里，在被塞进来的 lambda 里。
+
+### C3. 该 lambda 的签名直接写在类型名里
+
+  OperatorFactory::create 的跳转表里 case 13 → 块 0x43f090
+  该块开头校验 "config 必须为空"（反编译里是 if (*param_3 == param_3[1])），
+  随后构造 lambda $_26 并装进算子。
+
+  类型名（demangle 后，节选）：
+     std::__function::__func<...OperatorFactory::create(...)::$_26, ...,
+        void (const std::array<std::shared_ptr<Tensor>, 3> &,
+              const std::array<std::shared_ptr<Tensor>, 2> &)>
+
+  3 进 2 出。它的 typeinfo 在 0x9db220，对应 vtable 0x9db1b8：
+
+    0x9db1b0  (offset-to-top)
+    0x9db1c0  typeinfo 0x9db220
+    0x9db1c8  0x4456d4   0x4456d8   0x4456dc   0x445700   0x445710   0x445714
+    0x9db1f8  0x445718   ← operator()，也就是算法本体
+
+  槽 0x9db1f8 的内容是一条 R_AARCH64_RELATIVE 重定位，加载时才填成 0x445718，
+  所以静态反汇编里看不到 bl/jmp 过去，只有重定位表里能看到。
+
+### C4. 全库唯一的 cv::solvePnP 调用
+
+  0x445718        lambda $_26 函数体（约 0x420 字节）
+  0x4458b8        bl  0x9cdfa0        ← cv::solvePnP 的 PLT 桩
+  0x4458b0        mov w6, wzr         useExtrinsicGuess = false
+  0x4458b4        mov w7, wzr         flags = 0 = SOLVEPNP_ITERATIVE
+
+实参装载（相邻几条）：
+
+  0x4458a0        add x1, sp, #0x70   imagePoints
+  0x4458a4        add x2, sp, #0x40   cameraMatrix
+  0x4458a8        add x4, sp, #0x28   rvec（输出）
+  0x4458ac        add x5, sp, #0x10   tvec（输出）
+
+第 4 个实参（distCoeffs，x3）是 `cv::noArray()` 的返回值，等于按零畸变算。
+
+反编译骨架：
+
+    InputArray objectPoints = tryAsCVInputArray(ops[0], "OperatorSolvePnP");
+    InputArray imagePoints  = tryAsCVInputArray(ops[1], "OperatorSolvePnP");
+    InputArray cameraMatrix = /* ops[2]，必须是 Tensor_Mat，
+                                 否则抛 "operand 2 is not a Mat tensor" */;
+    OutputArray rvec = results[0], tvec = results[1];
+
+    solvePnP(objectPoints, imagePoints, cameraMatrix, cv::noArray(),
+             rvec, tvec, false, 0);
+
+全库扫 `bl 0x9cdfa0`（solvePnP 桩）只命中 1 次，就是这个地址；另外 4 次落在
+OpenCV 内部（`solvePnPGeneric` 及其下游）。
+
+### C5. 底层 OpenCV 是 4.12.0，不是 3.4
+
+  getBuildInformation  "General configuration for OpenCV 4.12.0"
+  Version control      17f060be-dirty
+  Timestamp            2026-10-28T23:04:45Z
+  源码路径             /Users/bytedance/Repositories/OpenMR/app/.cxx/RelWithDebInfo/
+                       65314n3u/arm64-v8a/_deps/openmr_opencv_source-src/
+                       modules/calib3d/src/solvepnp.cpp
+
+  calib3d 编进来的 12 个源文件：
+     solvepnp  sqpnp  ippe  p3p  ap3p  levmarq
+     homography_decomp  calibration_base  compat_ptsetreg
+     fundam  ptsetreg  triangulate
+
+  注意：**没有 epnp.cpp**。
+
+## D. 为什么不是 EPnP：三条否证
+
+原来这一节的结论是"实现是 cv::solvePnP(SOLVEPNP_EPNP)"，依据有三条，逐条都塌了：
+
+1. 断言串 `The flags argument must be one of SOLVEPNP_ITERATIVE,
+   SOLVEPNP_EPNP`（这个 4.12 版本里是 8 项的长串）只是参数合法性检查。
+   **能证明"库支持什么"的字节，不能证明"调用方传了什么"。**
+   真正的判据是 C4 那两句 `mov wN, wzr`。
+2. 当时把 `Operator_OpenCVWrapper<27,1,1>` 认成 solvePnP。`<27,1,1>` 是
+   1 进 1 出（getNumInputs 返回 1），装不下 PnP；它的 getType 返回 0x1b = 27。
+   真正的算子是 13，3 进 2 出。
+3. 当时在 `libeffect.so`（偏移 0x136B8000，SONAME 明确）里看到同一句断言，
+   以为可以互相印证。那份是字节跳动特效 SDK 的 mobilecv2 副本（源路径
+   /Users/bytedance/mobilecv/...），给滤镜/贴纸用，与手部无关，而且是另一套
+   OpenCV 构建。它只能算"另一份同源代码"。
+
+还有一处容易骗过 grep 的地方：这个 .so 里搜 `epnp` 会命中 1 处，位置 0x2020d9——
+那是 `solv`**`epnp`**`.cpp` 里的子串，不是 `epnp.cpp`。
+
+## E. 边界与未定
+
+- 已证：算子编号 13、模板参数 <3,2>、唯一调用点、flags=0、distCoeffs 空；
+- 未证：`ops[0..2]` 里装的具体是哪组点（21 个 world landmarks？子集？），
+  内参由哪个上游节点生成（`UV2Cam`？相机初始化？），以及与掌宽路的融合权重；
+- 这些要看 `OpenMR.apk` 里建图的那段代码（dex 里的图描述 + native 侧
+  `OperatorFactory::create` 的调用方），属于下一步。
+
+## 复现
+
+  1) 取文件（ext4 + APK，不靠裸偏移）
+     tools/pico_extract_so.py          切 ELF（给定正确偏移时可用）
+     Downloads/pico630/extract/mount_parts.py    GPT/super/ext4 挂载
+     Downloads/pico630/extract/pull_apk.py      取 OpenMR.apk 并导出 .so
+
+  2) 反编译（Ghidra 12.1.2 headless；ET_DYN 的 image base 是 0x100000，地址要加偏移）
+     analyzeHeadless <proj> pico -import libopenmr-backend.so -noanalysis \
+       -postScript PicoDecomp.java ranges.txt outdir
+
+  3) 核对调用点
+     llvm-objdump -d --start-address=0x4458a0 --stop-address=0x4458c8 libopenmr-backend.so
+     期望看到 mov w6,wzr / mov w7,wzr / bl <solvePnP@plt>

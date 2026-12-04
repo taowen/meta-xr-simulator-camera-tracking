@@ -44,9 +44,11 @@
 
 ### C 级：推断（明确标出来）
 
-- 21 → 26 关节的重定向、EPnP 之外的几何修正，**不在 Windows 侧**。`system.img` 是 GPT 包着 `1.super.img`
-  （Android 动态分区，6.5 GB），没有继续拆；`vendor.img`（106 MB，744 个文件）里也没有手部追踪服务。
-- 所以"PICO 的 26 关节怎么补"仍是未验证项，文章第 9 节保留原判断。
+- 21 → 26 关节的重定向、PnP 之外的几何修正，**不在 Windows 侧**。`system.img` 已经拆开
+  （GPT → super → ext4 `product` → `OpenMR.apk`），几何路的算子也定位到了
+  `OperatorSolvePnP`（`EOperatorType 13`）；见 `binary/guest-solvepnp.txt`。
+- 但"26 关节由谁组装"仍是未验证项：算子图能读出来，建图的那段代码（dex + `OperatorFactory`
+  的调用方）还没看。文章第 9 节保留原判断。
 
 ## 与 Meta 的差别，改一行
 
@@ -73,6 +75,7 @@ pico/
   binary/mediapipe-sources.txt          206 个 __FILE__ 路径，1 个非上游
   binary/strings-onnx.txt               ONNX / DirectML 相关字符串与错误消息
   binary/host-apps.txt                  emulator.exe / qsn.exe / nimble_bridge.exe
+  binary/guest-solvepnp.txt             guest 侧 solvePnP 调用点取证（原 guest-epnp.txt）
   src/inference_calculator_onnx_directml.h   重建的接口（不是反编译产物）
   src/graph_options.patch                    两处 proto 改动
 ```

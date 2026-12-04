@@ -1,13 +1,21 @@
 # PICO Emulator 摄像头手部追踪：一帧的完整路径
 
 本文按数据流顺序拆解 PICO Emulator 6.3 的单目 RGB 手部追踪，重点在深度解算，
-尤其是 EPnP 那一路。所有参数来自包内 `handtracking/hand_depth_runtime.conf`，
-所有结构来自 `handtracking/libhand_landmarker.dll`，两者都是逐字节可核对的。
+尤其是几何位姿那一路（`cv::solvePnP`）。所有参数来自包内
+`handtracking/hand_depth_runtime.conf`，A 段结构来自 `handtracking/libhand_landmarker.dll`，
+B 段的调用点来自 guest 里的 `libopenmr-backend.so`——三者都是逐字节可核对的。
+
+> **勘误（2026-12-04）**：本文此前把几何路写成 EPnP（`SOLVEPNP_EPNP`），依据是
+> 二进制里的断言串和 `EOperatorType=27`。把 `libopenmr-backend.so` 取出来反编译后，
+> 这条判断被代码否掉了：真正的调用点传 `flags = 0`，也就是 `SOLVEPNP_ITERATIVE`，
+> **整条链上没有 EPnP**。4.2 与 4.2.1 已按代码重写，4.2.2 记录原推断错在哪。
+> 算子编号也从 27 更正为 **13**。
 
 证据标记：
 
 - `[conf]` —— `hand_depth_runtime.conf` 里的键与值，原文可查；
 - `[dll]` —— `libhand_landmarker.dll` 的导出表、字符串、反汇编；
+- `[so]` —— guest 里 `libopenmr-backend.so` 的符号、反汇编、反编译；
 - `[article]` —— PICO 官方博客《在 PICO Emulator 中用一颗 RGB 摄像头做手部追踪》的表述；
 - `[推断]` —— 由参数名与数值关系推出，没有直接证据，阅读时请当作假设。
 
@@ -38,10 +46,12 @@ Windows 侧到此为止：像素进，21 + 21 个关键点出。`[conf]` 里那 
 | A. 推理 | Windows，`libhand_landmarker.dll`（由 `qsn.exe` 的 `QnnRpcOnnxPipe` 装载） | 一帧 RGB → 21 image landmarks + 21 world landmarks + handedness + presence |
 | B. 解算 | guest（`system.img` 里的 `MRService` / `OpenMR` 组件） | 上述 42 个点 → 深度 → 26 关节位姿 |
 
-A 段有 A 级证据。B 段的**调用点**已经找到：EPnP 在 guest 里就是
-`libopenmr-backend.so` 中 `OpenMR::DataPipeline::Operator_OpenCVWrapper` 调用
-静态链入的 mobilecv2 `cv::solvePnP(..., SOLVEPNP_EPNP)`（见 4.2 末）。
-但**参数怎么填、结果怎么融合**仍然只有 `[conf]` 与 `[article]`，那部分标 `[推断]`。
+A 段有 A 级证据。B 段的**调用点**也已经找到，而且能读到实参：guest 的
+`system.img → super → ext4 → OpenMR.apk → lib/arm64-v8a/libopenmr-backend.so` 里，
+`OpenMR::DataPipeline::OperatorSolvePnP`（`EOperatorType = 13`，模板参数 `<13,3,2>`）
+唯一一次调用 `cv::solvePnP`，`flags = 0`、`distCoeffs = noArray()`
+（见 4.2.1）。但**这几个 Mat 里装的是哪组点、结果怎么融合**仍然只有 `[conf]`
+与 `[article]`，那部分标 `[推断]`。
 
 ---
 
@@ -67,7 +77,7 @@ webcam / 虚拟摄像头 (camera = 0, 1280×720 回退)
 ┌───────────────────────────────────────────────────────────┐
 │ B. 深度与关节解算（guest OpenXR 运行时）                     │
 │                                                           │
-│  ④ 两路深度：EPnP（几何） + 掌部投影尺寸（统计）             │
+│  ④ 两路深度：PnP 位姿（几何） + 掌部投影尺寸（统计）         │
 │  ⑤ 仲裁：手掌朝向 / 伸直度 / 面积 → 选绝对路或差分路         │
 │  ⑥ 差分路 edge_trend：逐帧尺度变化累加，抗姿态旋转            │
 │  ⑦ abs_fix：慢速绝对纠偏（≤5 cm/s，误差 >12 mm 才动）        │
@@ -105,7 +115,7 @@ sim_distance_to_depth_slope = 2.0
 f_px = (W/2) / tan(fov_x/2) = 640 / tan(30°) = 1108.5 px
 ```
 
-  这一条很重要：**EPnP 的深度直接与 f 成正比**，f 错 10%，z 就错 10%。
+  这一条很重要：**PnP 解出的深度与 f 成正比**，f 错 10%，z 就错 10%。
   PICO 用一个固定 60° 视场代替真实标定，说明它接受这个量级的误差，并靠
   `abs_fix` 慢慢纠回来。
 - 拿不到帧宽度时按 `capture_fallback_width_px = 1280` 兜底。
@@ -143,10 +153,10 @@ hand_landmarks_detector.onnx 1×224×224×3 → 63 + 1 + 1 + 63
 
 `[article]` 对这一层的描述与张量形状完全吻合，且明确说了
 "landmarks 的 z 是相对腕部深度，world landmarks 以米为单位、以手部几何中心为原点"。
-这两句话决定了下一节 EPnP 的输入怎么用。
+这两句话决定了下一节 PnP 的输入怎么用。
 
 **关键点：world landmarks 是模型"想"出来的米制手型，不是测量值。**
-它的绝对尺度继承自训练数据里的人手尺寸先验，因此 EPnP 解出来的平移也是"按模型手上
+它的绝对尺度继承自训练数据里的人手尺寸先验，因此 PnP 解出来的平移也是"按模型手上
 的尺子量的"。这是后面必须和掌宽路径融合的根本原因。
 
 ---
@@ -175,114 +185,193 @@ depth_ratio = 2.0
 `depth_ratio = 2.0` 我没有找到它作用在哪一步，可能是把某一路的尺度换成另一路的
 （例如把掌宽距离换算成手中心距离）`[推断]`。`min/max` 是有效区间，超出即判该路无效。
 
-### 4.2 EPnP 那一路，具体在算什么
+### 4.2 几何那一路：`cv::solvePnP` 在算什么
 
-输入两样东西，都来自 A 段：
+输入三样东西：
 
-- **3D 模型点** `p_i`（i = 1..21）：world landmarks，单位米，手部几何中心为原点；
-- **2D 观测点** `u_i`：image landmarks 乘上画面宽高，得到像素坐标。
+- **3D 模型点** `p_i`（i = 1..21）：world landmarks，单位米、手部几何中心为原点；
+- **2D 观测点** `u_i`：image landmarks 乘上画面宽高，得到像素坐标；
+- **内参** `K`：由上游节点算好、以 Mat 形式传进算子（`ops[2]`，见 4.2.1），
+  数值上应等于 `fov_x_deg = 60` 反推的 `f_px = 1108.5`、主点取画面中心 `[推断]`；
+  畸变系数传 `noArray()`，等于按零畸变算。
 
-再配内参 `K`（由 `fov_x_deg = 60` 反推的 `f_px`，主点取画面中心）。
-
-EPnP 要解的是：找到旋转 `R` 与平移 `t`，使 `K(R p_i + t)` 尽量落在 `u_i` 上。
-它的做法不是迭代优化 6 个参数，而是把问题先化成线性最小二乘：
-
-**第一步，选 4 个虚拟控制点。** 在模型点集上取
+要解的是经典 PnP——找 `R`、`t`，让重投影落点贴近观测：
 
 ```
-c1 = mean(p_i)                       // 质心
-A  = Σ (p_i − c1)(p_i − c1)ᵀ         // 3×3 协方差
-c_{k+1} = c1 + sqrt(λ_k) · v_k       // k = 1,2,3，λ/v 为 A 的特征值/特征向量
+min Σ_i || π(K (R p_i + t)) − u_i ||²        π 为透视除法
 ```
 
-**第二步，把每个模型点写成控制点的重心坐标。**
+`[so]` 里这次调用是 `cv::solvePnP(objectPoints, imagePoints, cameraMatrix,
+noArray(), rvec, tvec, false, 0)`，两个布尔/整型实参都是硬编码的 0：
 
-```
-p_i = Σ_{j=1..4} α_ij · c_j ,   Σ_j α_ij = 1
-```
+- `useExtrinsicGuess = false` —— 不接受外部初值，位姿从零算起；
+- `flags = 0` —— 即 `SOLVEPNP_ITERATIVE`，**迭代法**。
 
-`α_ij` 只和模型点有关，一次算好，全程复用。注意 `Σ α_ij = 1` 这一条约束是后面
-能线性化的关键。
+迭代法在 OpenCV 里的意思很具体：先构造一个闭式初值，再用 Levenberg-Marquardt 最小化
+重投影误差。初值按点集是否共面分两条：非共面走 DLT（把投影方程线性化求 `P` 矩阵，
+再从 `P` 里剥出 `K`、`R`、`t`），共面或近共面走单应分解（`findHomography` 得 `H`，
+再用 `decomposeHomographyMat` 拆出若干组候选位姿）。之后 LM 在 6 个参数
+（`rvec` 3 个 + `tvec` 3 个）上迭代，残差是 21 个点 × 2 = 42 个分量，超定 7 倍，
+一般十几次迭代内收敛。
 
-**第三步，把投影写成 12 个未知量的线性方程。** 未知量是 4 个控制点在**相机系**下
-的坐标，共 12 个。设 `p_i^c = Σ_j α_ij c_j^c = (x_i, y_i, z_i)`，透视投影
-`u = f_x·x/z + c_x`、`v = f_y·y/z + c_y` 两边乘 `z` 就线性了：
+`t_z` 就是手部几何中心到相机的深度，也就是这一路的输出。
 
-```
-Σ_j α_ij ( f_x · X_j + (c_x − u_i) · Z_j ) = 0
-Σ_j α_ij ( f_y · Y_j + (c_y − v_i) · Z_j ) = 0
-```
+`[so]` 的符号分布和这个结构对得上：`cv::solvePnP`（本地定义 `0x6973ac`）转发给
+`cv::solvePnPGeneric`（`0x6975e4`），同一镜像里 `findHomography`（三处重载）、
+`decomposeHomographyMat`、`Rodrigues`、`projectPoints`、`solvePnPRefineLM` 全部在。
+函数体内部没有逐条跟（`solvePnPGeneric` 有 7.4 KB），这条"初值 + LM"的路径是
+OpenCV 的公开行为，加符号旁证，标 `[推断]`。
 
-21 个点给出 42 个方程、12 个未知量，写成 `M x = 0`。
+顺带一个和 Windows 侧容易混的点：这份 OpenCV 不是 3.4，而是 **4.12.0**
+（`getBuildInformation` 原文 `General configuration for OpenCV 4.12.0`，
+Version control `17f060be-dirty`，构建时间 `2026-10-28`）。它来自 CMake FetchContent
+依赖 `openmr_opencv_source`，源路径是
+`/Users/bytedance/Repositories/OpenMR/app/.cxx/RelWithDebInfo/65314n3u/arm64-v8a/_deps/openmr_opencv_source-src/`。
+`libhand_landmarker.dll` 里静态链的那份才是 3.4.11，两者不是同一套。
 
-**第四步，解零空间。** 对 `MᵀM` 做特征分解，取最小的几个特征向量 `v_k`：
-
-```
-x = Σ_{k=1..N} β_k v_k        N = 4（非共面）或 3（共面）
-```
-
-`β` 不能随便取——控制点之间的**距离在模型系和相机系里必须一致**，这给出若干二次约束。
-实践中用 Gauss-Newton 在重投影误差上迭代求 `β`，初值取 `β_1 = ...`（或用
-`||c_i − c_j||` 的比例估计）。这一步是 EPnP 唯一的非线性部分，通常 5～10 次迭代收敛。
-
-**第五步，从控制点反解位姿。** 现在手上有两组对应的控制点：模型系 `c_j`（已知）
-与相机系 `c_j^c`（刚解出）。用绝对定向（Umeyama / Horn，带尺度约束为 1）求
-
-```
-R, t  ←  argmin Σ_j || c_j^c − (R c_j + t) ||²
-```
-
-`t` 就是手部几何中心在相机系的位置，`t_z` 即深度。
-
-### 4.2.1 实现落在哪：guest 的 `libopenmr-backend.so`，不是任何 DLL
+### 4.2.1 实现落在哪：`OperatorSolvePnP`，`EOperatorType = 13`
 
 在 Windows 包（103 个 DLL + 3 个 exe）里搜 `epnp` / `EPnP` / `solvePnP` /
-`SOLVEPNP`，命中 **0**。`libhand_landmarker.dll` 确实静态链接了 OpenCV 3.4.11
-的 world 构建（`getBuildInformation` 里 `To be built:` 列了 calib3d），但按需链接
-只拉进了 `core`（27 个源文件路径）与 `imgproc`（5 个），**calib3d 的目标文件没有进来**，
-所以这个 DLL 里没有 EPnP 的代码。
+`SOLVEPNP`，命中 **0**。`libhand_landmarker.dll` 确实静态链接了 OpenCV 3.4.11 的
+world 构建（build info 里 `To be built:` 列了 calib3d），但按需链接只拉进了 `core`
+（27 个源文件路径）与 `imgproc`（5 个），**calib3d 的目标文件没有进来**。
 
-真正的调用点在 guest。对 `system-images/system.img` 做字节级扫描，可以定位到
-一个 AArch64 `ET_DYN` 映像（起始偏移 `0x132D84000`，其后紧邻的 zip 条目名是
-`lib/arm64-v8a/libopenmr-backend.so`，偏移 `0x132D83A94`），它的字符串里同时有：
+调用点在 guest 的 APK 里。定位链条是：
 
 ```
-0x132DEAF86  _ZN2cv8solvePnPERKNS_11_InputArrayES2_S2_S2_RKNS_12_OutputArrayES5_bi
-0x132DEAF..  _ZTVNSt6__ndk120__shared_ptr_emplaceIN6OpenMR12DataPipeline
-                22Operator_OpenCVWrapperILNS2_13EOperatorTypeE27ELi1ELi1EEEE
+system.img (6.98 GB, raw)
+  └ GPT  →  0x200000 起是 super（LP 元数据，非 sparse）
+      └ ext4 逻辑分区 product
+          └ /priv-app/OpenMR/OpenMR.apk
+              └ lib/arm64-v8a/libopenmr-backend.so
 ```
 
-也就是说：**EPnP 没有独立函数，它就是 `cv::solvePnP` 的一个 flag 分支**
-（`SOLVEPNP_EPNP`），由 OpenMR 数据管线里的 `Operator_OpenCVWrapper` 按
-`EOperatorType` 模板参数调用。同一镜像里 `libeffect.so`
-（`0x136B8000`，SONAME 明确）也自带一份 mobilecv2 的 calib3d，断言串
-`"The flags argument must be one of SOLVEPNP_ITERATIVE and SOLVEPNP_EPNP"`
-在 `0x13FC02AD`——但那是字节跳动特效 SDK 的副本，与手部无关，别抓错。
+取出来的文件 10,592,040 字节，ELF64 AArch64 `ET_DYN`，27 个节区、6.7 MB `.text`、
+9,187 个动态符号，sha256 前缀 `cbeaef4971554b75`。
 
-底层 OpenCV 不是官方版，是 ByteDance 的 mobilecv2 fork，路径直接写在二进制里：
+> 一个踩过的坑：先前按 `0x132D84000` 直接切 system.img 得到的"同一份 .so"其实是坏的。
+> APK 在 ext4 上不连续，切出来的字节 CRC 对不上（`0xf9b0450b` vs 头部写的 `0x103dc352`），
+> 节表读出来全是零、`.dynamic` 解析成乱码。必须走一遍文件系统拿真文件。
+
+拿到真文件后，`[so]` 的四条证据串成一条链：
+
+1. 有 `typeinfo for Operator_OpenCVWrapper<(EOperatorType)13, 3, 2>` 这个模板实例
+   （`0x9db338`）。它的 vtable（`0x9db298`）布局很规整，第 3/5/7 槽是三个只有两条
+   指令的小函数：
+
+   ```
+   [2] 0x446194  mov w0,#3 ; ret       getNumInputs()   → 3
+   [4] 0x44632c  mov w0,#2 ; ret       getNumOutputs()  → 2
+   [6] 0x44647c  mov w0,#0xd ; ret     getType()        → 13
+   ```
+
+   同一套槽位在 `<27,1,1>` 上返回 1/1/0x1b，在 `<34,1,3>` 上返回 1/3/0x22。
+   **算子编号本身就是从 `getType()` 读出来的，不是猜的。**
+2. `0x44619c` 是它的 `computeInternal`：整段只有一个 `bl`，调的是 PLT 桩
+   `0x9c9b80`，也就是"取存下来的 `std::function` 再调用"。算法本体不在这个函数里，
+   而是被塞进来的可调用对象。
+3. 该可调用对象就是 `OperatorFactory::create` 在 `case 13` 里装的那个 lambda
+   （`0x43f090` 附近的块；它先校验 config 为空）。lambda 的类型名里直接写着签名
+   `void(array<shared_ptr<Tensor>, 3>, array<shared_ptr<Tensor>, 2>)`——3 进 2 出，
+   与 PnP 完全一致；它的 vtable（`0x9db1b8`）里槽 `0x9db1f8` 存着 `0x445718`
+   （一条 `R_AARCH64_RELATIVE` 重定位，加载时才填，所以静态反汇编里搜不到 `bl`）。
+4. `0x445718` 里，全库唯一一处 `cv::solvePnP` 调用在 `0x4458b8`。
+
+反编译出来的骨架（Ghidra 12.1.2，ET_DYN 的 image base 是 `0x100000`，地址要加偏移）：
+
+```c
+// OperatorSolvePnP::compute(ops[3], results[2])
+InputArray objectPoints = tryAsCVInputArray(ops[0], "OperatorSolvePnP");
+InputArray imagePoints  = tryAsCVInputArray(ops[1], "OperatorSolvePnP");
+InputArray cameraMatrix = /* ops[2]，必须是 Tensor_Mat，
+                             否则抛 "operand 2 is not a Mat tensor" */;
+OutputArray rvec = results[0], tvec = results[1];
+
+solvePnP(objectPoints, imagePoints, cameraMatrix, cv::noArray(),  // distCoeffs 空
+         rvec, tvec, /*useExtrinsicGuess=*/false, /*flags=*/0);
+```
+
+对应汇编是两句清寄存器：`0x4458b0: mov w6, wzr`（第 7 个实参）与
+`0x4458b4: mov w7, wzr`（第 8 个实参）。两个 0 都是编译期写死的，不受 `[conf]` 影响。
+
+`ops[2]` 的类型检查说明内参在这张数据流图里是**上游节点算好传下来的 Mat**，
+而不是算子自己按 `fov_x_deg` 现算——60° 那个假设大概在上游的 `UV2Cam` 或相机初始化里，
+这一点还没追到。
+
+另外两个算子编号要一起记住：`Operator_OpenCVWrapper<27,1,1>` 是一进一出
+（更像 `Rodrigues` 或某种点变换），`<34,1,3>` 是一进三出。把 27 当成 solvePnP
+是早前的误判，起因见下节。
+
+### 4.2.2 之前为什么写成 EPnP，那个推断错在哪
+
+原推断是三段串联：
 
 ```
-/Users/bytedance/mobilecv/Android/ndk/jni/../../../mobilecv2/modules/calib3d/src/solvepnp.cpp
+libeffect.so 里的断言串 "flags must be one of SOLVEPNP_ITERATIVE and SOLVEPNP_EPNP"
+   → 库里两种都支持，那么大概用的是 EPnP（迭代法"精度低"，EPnP"更快更稳"）
+   → 又在 system.img 里看到 Operator_OpenCVWrapper<27,1,1>
+   → 认定 27 就是 solvePnP，EPnP 就是它的 flag
 ```
 
-要下断点，目标不是 DLL，而是 guest 里的 `libopenmr-backend.so` +
-`cv::solvePnP`（arm64，地址取 `st_value` 加上加载基址）。
+三处都站不住：
+
+- **断言串只说明库支持哪几种，不说明调用方传哪一种。** 那是 `solvepnp.cpp` 里的参数
+  合法性检查，任何 flag 取值错误都会打到它；它出现在二进制里恰恰因为它是"兜底报错"。
+- **`<27,1,1>` 一对进一对出，装不下 PnP。** PnP 至少 3 进 2 出。
+- **"迭代法精度低"这个前提本身是错的。** `SOLVEPNP_ITERATIVE` 是"闭式初值 + LM
+  精修重投影误差"，在点数足够、模型点可信时通常是这一族里最准的；EPnP 的优势是
+  没有初值依赖、O(n) 闭式，适合 RANSAC 内部反复调用。手部只有 21 个点、又没有外点，
+  选迭代法反而合理。
+
+顺带把 EPnP 的样子记一下，免得以后又认错。它是"先线性化、再解二次约束"的四步：
+
+1. 在模型点集上取 4 个虚拟控制点：质心 `c1`，加上协方差矩阵三个特征向量按
+   `sqrt(λ_k)` 伸缩得到的 `c2..c4`；
+2. 每个模型点写成控制点的重心坐标 `p_i = Σ_j α_ij c_j`（`Σ_j α_ij = 1`）；
+3. 把透视投影两边乘 `z` 线性化，21 点给出 42 个方程、12 个未知量（4 个控制点在相机系
+   的坐标），解 `M x = 0` 的零空间；
+4. 零空间系数 `β` 由"控制点间距在模型系与相机系一致"这组二次约束定，用
+   Gauss-Newton 迭代，最后对两组控制点做绝对定向（Umeyama）得到 `R, t`。
+
+特征很明显：**不需要初值、不迭代重投影、共面时退化成 3 维零空间**。
+
+判据不在这些特征上，而在那两句 `mov wN, wzr`：`flags` 编译期就写死为 0，
+`solvePnPGeneric` 里 `case SOLVEPNP_EPNP` 那个分支永远进不去。旁证是这个二进制中
+calib3d 的 `__FILE__` 只有 12 个，`epnp.cpp` 不在其中：
+
+```
+solvepnp  sqpnp  ippe  p3p  ap3p  levmarq
+homography_decomp  calibration_base  compat_ptsetreg
+fundam  ptsetreg  triangulate
+```
+
+而且搜 `epnp` 唯一命中的字节串其实是 `solv`**`epnp`**`.cpp` 里的子串，不是文件名。
+
+还有一处此前被误当成证据的地方：`libeffect.so`（偏移 `0x136B8000`，SONAME 明确）
+自带一份 mobilecv2 calib3d，里面那句
+`The flags argument must be one of SOLVEPNP_ITERATIVE and SOLVEPNP_EPNP` 在
+`0x13FC02AD`。那是字节跳动特效 SDK 给滤镜/贴纸用的副本，与手部无关；它的源路径是
+`/Users/bytedance/mobilecv/...`，和 openmr 这份 4.12.0 也不是同一套。
+
+教训写在 `pico/binary/guest-solvepnp.txt` 里：**能证明"库支持什么"的字节，
+不能用来证明"调用方用了什么"；只有调用点的实参装载和分支跳转能。**
 
 ### 4.3 为什么这一路的深度"可信但会偏"
 
 三个性质决定了它在工程上的用法：
 
-1. **尺度是模型给的。** EPnP 求的是刚体变换，不允许缩放。如果 world landmarks
+1. **尺度是模型给的。** PnP 解的是刚体变换，不允许缩放。如果 world landmarks
    那只手比真手大 5%，`t` 就比真实距离近 5%。所以它稳定、不抖，但有一个系统性偏差。
 2. **对姿态不敏感。** 这是它相对"数像素"的唯一优势：手掌转 90°，各点投影长度
-   全变，但 `R` 吸收了旋转，`t` 基本不动。`[article]` 的 EPnP 开/关对比演示
-   说的就是这件事。
-3. **退化条件很差。** 手部 21 个点近似共面（掌部尤其），此时 `MᵀM` 的最小特征值
-   接近 0，零空间维度塌到 3，深度方向的约束极弱——**轻微的关键点噪声会被放大成
-   显著的前后跳动**。这正是 `[conf]` 里 `z_gate`、`edge_trend`、`abs_fix` 存在的理由。
+   全变，但 `R` 吸收了旋转，`t` 基本不动。`[article]` 里"把姿态纳入距离解算"那段
+   演示说的就是这件事。
+3. **近共面时条件很差。** 手部 21 个点近似共面（掌部尤其）。迭代法在这种输入上
+   走单应分解给初值，而平面目标本身存在两组都能解释投影的位姿（经典的平面位姿二义性），
+   深度方向的可分辨性最弱——**轻微的关键点噪声会被放大成显著的前后跳动**。
+   这正是 `[conf]` 里 `z_gate`、`edge_trend`、`abs_fix` 存在的理由。
 
 还有一个隐含前提：`world landmarks` 与 `image landmarks` 必须一一对应且同姿态。
-模型在遮挡、手指重叠时给出的是"猜"的世界点，此时 EPnP 的 `R` 会去迁就一个不存在的
+模型在遮挡、手指重叠时给出的是"猜"的世界点，此时 PnP 的 `R` 会去迁就一个不存在的
 手型，`t` 反而比掌宽路径更不可信。`[article]` 说"两路同时存在的偏差仍可能保留在
 结果中"，大概就是指这种情形。
 
@@ -319,9 +408,9 @@ z ≈ (K_cal · f_px) / L_px        // L_px 为掌部参考长度在图像上的
 标为 `[推断]`。写成：
 
 ```
-z = w · z_epnp + (1 − w) · z_palm     , 两路均有效，w 疑似 0.5
-z = z_epnp                            , 掌宽路无效（尺寸超出 [0.1, 0.6] 或 L_px 过小）
-z = z_palm                            , EPnP 退化（共面 + 重投影残差超限）
+z = w · z_pnp + (1 − w) · z_palm      , 两路均有效，w 疑似 0.5
+z = z_pnp                             , 掌宽路无效（尺寸超出 [0.1, 0.6] 或 L_px 过小）
+z = z_palm                            , PnP 退化（近共面 + 重投影残差超限）
 ```
 
 但 `[conf]` 还有一整组 `[hybrid]`，说明实际不是简单加权，而是**先判断哪一路
@@ -358,7 +447,7 @@ abs_fix_mode = clamp
 
 ```
 if 掌法向够正 && 手够大 && 至少两指伸直:
-        绝对路可信  →  用 EPnP / 掌宽（融合）给出的 z
+        绝对路可信  →  用 PnP / 掌宽（融合）给出的 z
 else:
         绝对路不可信 →  用差分路（edge_trend）在当前锚点上累加
 ```
@@ -429,7 +518,8 @@ snap_max_count = 50
 7. `snap_sim_thresh = 0.15` + `snap_max_count = 50`：模拟空间里误差小于 0.15 时
    允许一次性吸附，最多连续 50 次，防止无限吸附变成"瞬移"。
 
-这一整套的存在，等价于承认：**EPnP 有系统偏差、差分路有累积漂移，两者都不能单独用。**
+这一整套的存在，等价于承认：**绝对路（PnP 与掌宽）各有系统偏差、差分路有累积漂移，
+三者都不能单独用。**
 
 ---
 
@@ -603,8 +693,8 @@ curve = 1.5
 | 步骤 | Meta（XRSIM webcam sidecar） | PICO（本文） |
 |---|---|---|
 | 模型 | MediaPipe HandLandmarker，`.task` | 同一份 `.task` + 两个 tf2onnx 的 ONNX，`[mediapipe] num_hands = 1` |
-| 深度 | 21 点针孔拟合，两遍 `lstsq`（第二遍按 `1/max(z,0.02)` 加权），失败才退掌宽，**互斥** | EPnP + 掌宽**融合**，另有差分路与仲裁 |
-| 姿态对深度的影响 | 由整体拟合吸收 | 由 EPnP 的 `R` 吸收；差分路另有免疫机制 |
+| 深度 | 21 点针孔拟合，两遍 `lstsq`（第二遍按 `1/max(z,0.02)` 加权），失败才退掌宽，**互斥** | `solvePnP`（ITERATIVE）+ 掌宽**融合**，另有差分路与仲裁 |
+| 姿态对深度的影响 | 由整体拟合吸收 | 由 PnP 的 `R` 吸收；差分路另有免疫机制 |
 | 21→26 | 掌骨取腕点与指根中点；`PALM = MIDDLE_METACARPAL`，实际 25 个独立位置 | 掌骨按比例插入；`PALM` 取中点，26 个独立位置 |
 | 减抖 | 1€ 滤波（4/16/2/4/6 Hz），掌部参考点与相对位移分开滤 | 速率/加速度上限 + anchor 死区 + 三道 gate + snap |
 | 捏合 | 模拟量 `[0,1]`，0.22–0.75 掌长斜坡，2D/3D 取保守 | 离散状态机 + 320 ms 趋势 + z 门 + click/long press |
@@ -612,7 +702,12 @@ curve = 1.5
 
 一句话：**Meta 每帧解一次绝对几何再滤波；PICO 用两路绝对 + 一路差分互备，
 靠仲裁选路、靠限速和门控压噪。** 面对"转手掌污染投影尺寸"这个共同敌人，
-Meta 用 21 点整体拟合吸收，PICO 用 EPnP 分担 + 差分兜底。
+Meta 用 21 点整体拟合吸收，PICO 用 PnP 分担 + 差分兜底。
+
+两边其实用了同一种数学：Meta 那侧是"自写 Gauss-Newton 拟合 2 个旋转 + 3 平移"，
+PICO 这侧是"OpenCV 的 ITERATIVE，单应/DLT 给初值 + LM"。差别不在解法，而在
+**PICO 把求解器外包给了 OpenCV，还叠了两路绝对、一路差分和一套仲裁**——
+工程复杂度换鲁棒性。
 
 ---
 
@@ -626,14 +721,19 @@ Meta 用 21 点整体拟合吸收，PICO 用 EPnP 分担 + 差分兜底。
 | `depth_ratio = 2.0` | `[depth_model]` | 与 `sim_distance_to_depth_slope` 同名同值，无法区分作用点 |
 | 融合权重 `w` | `[article]` "固定比例" | `calib_blend = 0.5` 可能是它，也可能属于 `abs_fix` |
 | 掌骨插入比例 `s` | 无 | conf 里没有，应为硬编码 |
-| EPnP 的重投影阈值 | 无 | 判定"退化"的门限不可见 |
+| PnP 的重投影/LM 终止阈值 | 无 | 走 OpenCV 默认 `TermCriteria`，算子没有暴露参数 |
 | 26 关节最终由谁组装 | 无 | Windows 包里没有读取 conf 的代码 |
 
-已经定下来的一项：**EPnP 的实现在 guest 的 `libopenmr-backend.so`**，
-走 `OpenMR::DataPipeline::Operator_OpenCVWrapper` → mobilecv2 `cv::solvePnP`
-（`SOLVEPNP_EPNP`）。这一步从"推断"升级为"调用点已定位"，见 4.2.1。
+已经定下来两项：
 
-剩下 6 行要靠拆 `system-images/system.img`（6.98 GB，直接可读，非 sparse）。
-现在已经能用字节扫描定位 ELF 与字符串，但要把 `hand_depth_runtime.conf` 的键
-对应到具体函数，还需要把里面的 ext4/APK 结构解出来，看 `MRService` 的反汇编。
-在那之前，第 4～9 节的公式是按参数名与数值关系重建的，能解释现象，但**不是读出来的源码**。
+1. **几何路的实现在 guest 的 `libopenmr-backend.so`**，算子
+   `OperatorSolvePnP` = `EOperatorType 13`（`<13,3,2>`），调用
+   `cv::solvePnP(..., flags = 0)`，也就是 `SOLVEPNP_ITERATIVE`；
+   内参是上游传下来的 Mat，`distCoeffs` 为空。见 4.2.1。
+2. **不是 EPnP。** 早前的判断来自断言串和 `<27,1,1>` 的误认，已被代码否掉，见 4.2.2。
+
+`system.img` 已经拆开了：GPT → super（LP 元数据）→ ext4 `product` 分区 →
+`OpenMR.apk` → `lib/arm64-v8a/*.so`。但 `hand_depth_runtime.conf` 的键还没
+对应到具体函数——那需要顺着 `OpenMR.apk` 里的 dex / native 初始化看这张数据流图
+是怎么被读配置建起来的，这是下一步。在那之前，第 4～9 节的公式仍是按参数名与数值
+关系重建的，能解释现象，但**不是从源码抄出来的**。
